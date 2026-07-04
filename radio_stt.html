@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>무전 음성 기록</title>
+<style>
+  :root{
+    --bg:#0f172a; --panel:#1e293b; --panel2:#16213a; --accent:#ef4444;
+    --accent2:#22c55e; --text:#e2e8f0; --sub:#94a3b8; --line:#334155;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; font-family:-apple-system,'Malgun Gothic','Apple SD Gothic Neo',sans-serif;
+    background:var(--bg); color:var(--text); min-height:100vh;
+  }
+  .wrap{max-width:720px; margin:0 auto; padding:14px 14px 90px;}
+  h1{font-size:18px; margin:10px 0 4px; display:flex; align-items:center; gap:8px;}
+  .status-dot{width:10px;height:10px;border-radius:50%;background:var(--sub);}
+  .status-dot.live{background:var(--accent2); box-shadow:0 0 8px var(--accent2); animation:pulse 1.2s infinite;}
+  @keyframes pulse{0%,100%{opacity:1;}50%{opacity:.4;}}
+  .sub{color:var(--sub); font-size:12px; margin-bottom:14px;}
+
+  .card{background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px;}
+  .controls{display:flex; gap:8px; margin-bottom:10px;}
+  button{
+    border:none; border-radius:10px; padding:12px 14px; font-size:14px; font-weight:600;
+    cursor:pointer; color:#fff;
+  }
+  #startBtn{background:var(--accent2); flex:1;}
+  #stopBtn{background:var(--accent); flex:1;}
+  #stopBtn:disabled, #startBtn:disabled{background:#475569; opacity:.5; cursor:not-allowed;}
+  .interim{
+    min-height:44px; padding:10px; border-radius:8px; background:var(--panel2);
+    color:var(--sub); font-size:14px; line-height:1.5; border:1px dashed var(--line);
+  }
+
+  .log-item{
+    display:flex; gap:10px; padding:10px 6px; border-bottom:1px solid var(--line);
+    font-size:15px; line-height:1.5;
+  }
+  .log-item:last-child{border-bottom:none;}
+  .log-time{color:var(--accent2); font-size:12px; white-space:nowrap; padding-top:2px; min-width:58px;}
+  .log-text{flex:1; word-break:break-word;}
+  .log-text mark{background:#4338ca; color:#fff; padding:0 2px; border-radius:3px;}
+  .empty{color:var(--sub); font-size:13px; text-align:center; padding:20px 0;}
+
+  .row{display:flex; gap:8px; margin-bottom:8px;}
+  .row input{
+    flex:1; padding:10px; border-radius:8px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--text); font-size:13px;
+  }
+  .row button{padding:10px 12px; background:#4338ca; font-size:13px;}
+  .word-list{display:flex; flex-wrap:wrap; gap:6px;}
+  .word-chip{
+    background:var(--panel2); border:1px solid var(--line); border-radius:16px;
+    padding:5px 10px; font-size:12px; display:flex; align-items:center; gap:6px;
+  }
+  .word-chip .x{color:var(--accent); cursor:pointer; font-weight:bold;}
+  h2{font-size:14px; margin:0 0 10px; color:var(--sub); font-weight:600;}
+
+  .footer-actions{display:flex; gap:8px;}
+  .footer-actions button{background:#334155; font-size:13px; flex:1;}
+  .hidden-input{display:none;}
+  .toast{
+    position:fixed; bottom:16px; left:50%; transform:translateX(-50%);
+    background:#1e293b; border:1px solid var(--line); padding:8px 16px;
+    border-radius:20px; font-size:13px; opacity:0; transition:opacity .3s; pointer-events:none;
+  }
+  .toast.show{opacity:1;}
+  .badge{font-size:11px; background:var(--panel2); color:var(--sub); padding:2px 6px; border-radius:6px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><span class="status-dot" id="statusDot"></span>무전 음성 기록</h1>
+  <div class="sub" id="statusText">대기 중 · 시작 버튼을 눌러 인식을 시작하세요</div>
+
+  <div class="card">
+    <div class="controls">
+      <button id="startBtn">▶ 인식 시작</button>
+      <button id="stopBtn" disabled>■ 정지</button>
+    </div>
+    <div class="interim" id="interim">인식된 임시 텍스트가 여기 표시됩니다...</div>
+  </div>
+
+  <div class="card">
+    <h2>기록된 내용 <span class="badge" id="countBadge">0건</span></h2>
+    <div id="log"><div class="empty">아직 기록된 내용이 없습니다.</div></div>
+  </div>
+
+  <div class="card">
+    <h2>소방 용어 / 코드 사전 등록 <span class="badge">인식 후 자동 치환</span></h2>
+    <div class="row">
+      <input id="wrongWord" placeholder="오인식되는 표현 (예: 오공공)">
+      <input id="rightWord" placeholder="실제 단어 (예: 500)">
+      <button id="addWordBtn">추가</button>
+    </div>
+    <div class="word-list" id="wordList"></div>
+  </div>
+
+  <div class="card">
+    <h2>내보내기 / 가져오기</h2>
+    <div class="footer-actions">
+      <button id="exportTxtBtn">TXT 저장</button>
+      <button id="exportJsonBtn">기록 JSON</button>
+      <button id="importWordsBtn">단어장 불러오기</button>
+    </div>
+    <input type="file" id="fileInput" class="hidden-input" accept="application/json">
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ===== 상태 =====
+let logs = [];          // {time, text}
+let dictionary = [];    // {wrong, right}
+let recognition = null;
+let listening = false;
+let shouldRestart = false;
+
+const $ = (id) => document.getElementById(id);
+const startBtn = $('startBtn'), stopBtn = $('stopBtn');
+const interimEl = $('interim'), logEl = $('log'), countBadge = $('countBadge');
+const statusDot = $('statusDot'), statusText = $('statusText');
+const wordListEl = $('wordList');
+
+function toast(msg){
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(()=>t.classList.remove('show'), 1800);
+}
+
+function pad(n){ return n.toString().padStart(2,'0'); }
+function nowStr(){
+  const d = new Date();
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+// ===== 사전 치환 (레벤슈타인 유사도 기반 부분 매칭) =====
+function editDistance(a, b){
+  const dp = Array.from({length:a.length+1}, ()=> new Array(b.length+1).fill(0));
+  for(let i=0;i<=a.length;i++) dp[i][0]=i;
+  for(let j=0;j<=b.length;j++) dp[0][j]=j;
+  for(let i=1;i<=a.length;i++){
+    for(let j=1;j<=b.length;j++){
+      dp[i][j] = a[i-1]===b[j-1] ? dp[i-1][j-1] : 1+Math.min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1]);
+    }
+  }
+  return dp[a.length][b.length];
+}
+
+function applyDictionary(text){
+  if(dictionary.length===0) return text;
+  let result = text;
+  // 1) 정확히 일치하는 부분문자열 우선 치환
+  dictionary.forEach(({wrong,right})=>{
+    if(wrong && result.includes(wrong)){
+      result = result.split(wrong).join(right);
+    }
+  });
+  // 2) 어절 단위 유사도 매칭 (오인식 흡수)
+  const tokens = result.split(' ');
+  const mapped = tokens.map(tok=>{
+    let best=null, bestDist=Infinity;
+    dictionary.forEach(({wrong,right})=>{
+      if(!wrong) return;
+      const dist = editDistance(tok, wrong);
+      const threshold = Math.max(1, Math.floor(wrong.length*0.4));
+      if(dist<=threshold && dist<bestDist){
+        bestDist = dist; best = right;
+      }
+    });
+    return best || tok;
+  });
+  return mapped.join(' ');
+}
+
+// ===== 렌더링 =====
+function renderLog(){
+  if(logs.length===0){
+    logEl.innerHTML = '<div class="empty">아직 기록된 내용이 없습니다.</div>';
+  } else {
+    logEl.innerHTML = logs.slice().reverse().map(item=>`
+      <div class="log-item">
+        <div class="log-time">${item.time}</div>
+        <div class="log-text">${item.text}</div>
+      </div>
+    `).join('');
+  }
+  countBadge.textContent = logs.length + '건';
+}
+
+function renderWords(){
+  if(dictionary.length===0){
+    wordListEl.innerHTML = '<span class="sub" style="font-size:12px;">등록된 단어가 없습니다.</span>';
+    return;
+  }
+  wordListEl.innerHTML = dictionary.map((d,i)=>`
+    <span class="word-chip">${d.wrong} → ${d.right} <span class="x" data-idx="${i}">✕</span></span>
+  `).join('');
+  wordListEl.querySelectorAll('.x').forEach(x=>{
+    x.addEventListener('click', ()=>{
+      dictionary.splice(parseInt(x.dataset.idx),1);
+      renderWords();
+    });
+  });
+}
+
+// ===== 단어 등록 =====
+$('addWordBtn').addEventListener('click', ()=>{
+  const wrong = $('wrongWord').value.trim();
+  const right = $('rightWord').value.trim();
+  if(!right){ toast('실제 단어를 입력하세요'); return; }
+  dictionary.push({wrong: wrong || right, right});
+  $('wrongWord').value=''; $('rightWord').value='';
+  renderWords();
+  toast('단어가 등록되었습니다');
+});
+
+// ===== 음성 인식 =====
+function initRecognition(){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!SR){
+    statusText.textContent = '이 브라우저/웹뷰는 음성 인식을 지원하지 않습니다 (Chrome 기반 필요)';
+    startBtn.disabled = true;
+    return null;
+  }
+  const r = new SR();
+  r.lang = 'ko-KR';
+  r.continuous = true;
+  r.interimResults = true;
+
+  r.onresult = (e)=>{
+    let interimText = '';
+    for(let i=e.resultIndex; i<e.results.length; i++){
+      const transcript = e.results[i][0].transcript;
+      if(e.results[i].isFinal){
+        const cleaned = applyDictionary(transcript.trim());
+        if(cleaned){
+          logs.push({time: nowStr(), text: cleaned});
+          renderLog();
+        }
+      } else {
+        interimText += transcript;
+      }
+    }
+    interimEl.textContent = interimText || '(듣는 중...)';
+  };
+
+  r.onerror = (e)=>{
+    if(e.error === 'no-speech') return;
+    statusText.textContent = '오류 발생: ' + e.error + ' · 자동 재시작 시도 중';
+  };
+
+  r.onend = ()=>{
+    if(shouldRestart){
+      try{ r.start(); } catch(err){ setTimeout(()=>{ try{r.start();}catch(e2){} }, 300); }
+    } else {
+      listening = false;
+      statusDot.classList.remove('live');
+      statusText.textContent = '정지됨';
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+    }
+  };
+
+  return r;
+}
+
+startBtn.addEventListener('click', ()=>{
+  if(!recognition) recognition = initRecognition();
+  if(!recognition) return;
+  shouldRestart = true;
+  try{
+    recognition.start();
+    listening = true;
+    statusDot.classList.add('live');
+    statusText.textContent = '인식 중... 무전 음성을 듣고 있습니다';
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+  }catch(err){
+    toast('마이크 권한을 확인해주세요');
+  }
+});
+
+stopBtn.addEventListener('click', ()=>{
+  shouldRestart = false;
+  if(recognition) recognition.stop();
+});
+
+// ===== 내보내기 / 가져오기 =====
+$('exportTxtBtn').addEventListener('click', ()=>{
+  if(logs.length===0){ toast('저장할 기록이 없습니다'); return; }
+  const content = logs.map(l=>`[${l.time}] ${l.text}`).join('\n');
+  const blob = new Blob([content], {type:'text/plain;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `무전기록_${Date.now()}.txt`;
+  a.click();
+});
+
+$('exportJsonBtn').addEventListener('click', ()=>{
+  if(logs.length===0){ toast('저장할 기록이 없습니다'); return; }
+  const blob = new Blob([JSON.stringify(logs, null, 2)], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `무전기록_${Date.now()}.json`;
+  a.click();
+});
+
+$('importWordsBtn').addEventListener('click', ()=> $('fileInput').click());
+$('fileInput').addEventListener('change', (e)=>{
+  const file = e.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev)=>{
+    try{
+      const data = JSON.parse(ev.target.result);
+      if(Array.isArray(data)){
+        dictionary = data.filter(d=>d.right).map(d=>({wrong:d.wrong||d.right, right:d.right}));
+        renderWords();
+        toast('단어장을 불러왔습니다');
+      }
+    }catch(err){ toast('파일을 읽을 수 없습니다'); }
+  };
+  reader.readAsText(file);
+});
+
+// 기본 소방 코드/용어 예시 몇 개 미리 등록 (필요시 삭제 가능)
+dictionary = [
+  {wrong:'오공공', right:'500'},
+  {wrong:'출동', right:'출동'},
+];
+renderWords();
+renderLog();
+initRecognition();
+</script>
+</body>
+</html>
